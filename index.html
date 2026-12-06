@@ -165,10 +165,11 @@ const $ = id => document.getElementById(id);
 const okMail = e => /^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/.test((e||"").trim());
 const norm = t => (t||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
 async function sha(t){ const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)); return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join(""); }
-async function keysOf(c){ const k = []; const e = (c.email||"").trim().toLowerCase(); if(okMail(e)) k.push(await sha("e:"+e)); const t = intl(c).replace(/\D/g,""); if(t.length>=8) k.push(await sha("t:"+t)); return k; }
+const nameKeys = async c => { const n = norm(c.nom); if(!n) return []; const toks = [...new Set(norm(c.prenom).split(" ").filter(Boolean))]; return Promise.all(toks.map(t=>sha("n:"+n+"|"+t))); };
+async function keysOf(c){ const k = []; const e = (c.email||"").trim().toLowerCase(); if(okMail(e)) k.push(await sha("e:"+e)); const t = intl(c).replace(/\D/g,""); if(t.length>=8) k.push(await sha("t:"+t)); k.push(...await nameKeys(c)); return k; }
 const sameName = (a,b) => { const n1 = norm(a.nom), n2 = norm(b.nom); if(!n1 || n1!==n2) return false; const p1 = norm(a.prenom).split(" ").filter(Boolean), p2 = norm(b.prenom).split(" ").filter(Boolean); return p1.length>0 && p2.length>0 && (p1.some(x=>p2.includes(x))); };
 
-let api = null, isAdmin = false, userMail = "", loaded = false, slow = false, pendingR = false;
+let api = null, isAdmin = false, isMembre = false, verified = false, myId = "", authKnown = false, loginMode = "in", userMail = "", loaded = false, slow = false, pendingR = false;
 let cfg = structuredClone(DEF), tpl = {...TPL}, raw = [], contacts = {}, membres = [], inscr = [], actus = [], photos = {};
 let impText = "", view = "accueil", year = new Date().getFullYear(), fM = "tous", fC = "tous", q = "", sent = false;
 const MODELES = {
@@ -223,13 +224,14 @@ const ICON = {
   actus:'<path d="M4 5h13a3 3 0 0 1 3 3v11H7a3 3 0 0 1-3-3z"/><path d="M8 9h8M8 13h8M8 17h5"/>',
   bureau:'<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>'};
 const tabs = () => isAdmin ? [["accueil","Accueil"],["actus","Actus"],["membres","Membres"],["cotisations","Cotisations"],["emails","E-mails"]]
-                           : [["accueil","Accueil"],["actus","Actus"],["cotisations","Cotisations"],["inscription","S'inscrire"],["bureau","Bureau"]];
+                  : isMembre ? [["accueil","Accueil"],["actus","Actus"],["cotisations","Cotisations"],["bureau","Mon espace"]]
+                           : [["accueil","Accueil"],["actus","Actus"],["inscription","S'inscrire"],["bureau","Espace membre"]];
 function renderNav(){
   $("nav").innerHTML = tabs().map(([k,l])=>`<a href="#${k}" class="${view===k?"on":""}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${ICON[k]}</svg>${l}${k==="membres"&&inscr.length?`<span class="pill">${inscr.length}</span>`:""}</a>`).join("");
 }
 function route(){
   const h = location.hash.slice(1), ok = tabs().map(t=>t[0]).concat(isAdmin?["reglages"]:[]);
-  view = ok.includes(h) ? h : (h==="reglages"||h==="membres"||h==="emails") && !isAdmin ? "bureau" : "accueil";
+  view = ok.includes(h) ? h : ["reglages","membres","emails","cotisations"].includes(h) ? "bureau" : "accueil";
   render();
 }
 
@@ -311,7 +313,8 @@ function vResume(){
 function vCotis(){
   const R = membres.map(m=>({m,c:calc(m)})).filter(({c})=> fC==="tous" || (fC==="late"&&c.actif&&!c.ok) || (fC==="ok"&&c.actif&&c.ok));
   const chip = (k,l) => `<button class="chip" aria-pressed="${fC===k}" data-fc="${k}">${l}</button>`;
-  return `${membres.length ? vResume() : ""}<h2 class="sec-t">Détail par membre</h2><div class="tools">${chip("tous","Tous")}${chip("late","En retard")}${chip("ok","À jour")}</div>
+  const me = !isAdmin && myId ? membres.find(x=>x.id===myId) : null;
+  return `${me ? `<a class="row" href="#bureau" style="text-decoration:none;color:inherit;margin-bottom:14px"><span class="who"><b>Ma situation</b><small>${(c=>c.ok?"À jour":"Reste "+money(c.reste,c.cur))(calc(me))}</small></span><span class="amt">›</span></a>` : ""}${membres.length ? vResume() : ""}<h2 class="sec-t">Détail par membre</h2><div class="tools">${chip("tous","Tous")}${chip("late","En retard")}${chip("ok","À jour")}</div>
   <p class="note">${isAdmin?"Touchez un membre pour saisir ses versements.":"Touchez un membre pour voir le détail."} Vert : payé · orange : partiel · rose : mois dû impayé · contour rose : payé en retard.</p>
   <div class="list">${R.length ? R.map(({m,c})=>`<button class="row" data-act="pay" data-id="${m.id}" style="flex-wrap:wrap"><span class="who"><b>${esc(fullName(m))}</b><small>${esc(m.categorie||"")} · ${money(c.t,c.cur)} / mois · versé ${money(c.verse,c.cur)}${c.nRet?` · <span style="color:var(--p)">${c.nRet} paiement${c.nRet>1?"s":""} en retard</span>`:""}</small></span>
     <span class="amt">${!c.actif?`<span class="tag t-off">Inactif</span>`:c.ok?`<span class="tag t-ok">À jour</span>`:`<span class="tag t-late">${money(c.reste,c.cur)}</span>`}</span>
@@ -334,11 +337,29 @@ function vInscription(){
    <button class="btn" type="submit" style="width:100%">Envoyer ma demande</button></form></section>`;
 }
 function vBureau(){
-  return `<section class="card"><h2>Espace bureau</h2><p class="note">Réservé aux membres du bureau, pour saisir les versements et gérer les membres.</p>
+  if(userMail && isMembre && !isAdmin){ const m = membres.find(x=>x.id===myId), c = m ? calc(m) : null;
+    return `<section class="card"><h2>Mon espace</h2><p class="note">Connecté avec ${esc(userMail)}</p>
+    ${m ? `<h3 style="margin:12px 0 4px;font-size:20px">${esc(fullName(m))}</h3><p style="margin:0 0 8px">${!c.actif ? "Statut : inactif." : c.ok ? `<span class="tag t-ok">À jour</span> Merci, vos cotisations sont à jour.` : `<span class="tag t-late">Reste ${money(c.reste,c.cur)}</span> Mois concernés : ${esc(moisImpayes(c))}.`}</p>
+      <span class="stamps">${c.st.map((x,i)=>`<i class="${x?"s-"+x:""}${c.rt[i]?" s-ret":""}" title="${MOIS[i]}">${INI[i]}</i>`).join("")}</span>
+      <p class="note">${money(c.t,c.cur)} par mois · versé en ${year} : ${money(c.verse,c.cur)}</p>` : ""}
+    <div class="acts"><a class="btn" href="#cotisations" style="display:grid;place-items:center">Voir les cotisations</a><button class="btn dang" data-act="logout">Se déconnecter</button></div></section>`; }
+  if(userMail && !isAdmin && !verified) return `<section class="card"><h2>Vérifiez votre adresse e-mail</h2>
+    <p>Un e-mail de confirmation a été envoyé à <b>${esc(userMail)}</b>. Ouvrez-le et cliquez sur le lien (pensez aux courriers indésirables), puis revenez ici.</p>
+    <p class="note" id="lErr" style="color:var(--p)"></p>
+    <div class="acts"><button class="btn" data-act="recheck">J'ai confirmé mon adresse</button><button class="btn sec" data-act="resend">Renvoyer l'e-mail</button><button class="btn dang" data-act="logout">Se déconnecter</button></div></section>`;
+  if(userMail && !isAdmin) return `<section class="card"><h2>Adresse non reconnue</h2>
+    <p>L'adresse <b>${esc(userMail)}</b> ne correspond à aucun membre de l'association. Utilisez l'adresse e-mail que vous avez donnée à l'association, ou faites une demande d'inscription.</p>
+    <div class="acts"><a class="btn" href="#inscription" style="display:grid;place-items:center">Devenir membre</a><button class="btn dang" data-act="logout">Se déconnecter</button></div></section>`;
+  const seg = (k,l) => `<button type="button" class="chip" aria-pressed="${loginMode===k}" data-lm="${k}">${l}</button>`;
+  return `<section class="card"><h2>Espace membre</h2><p class="note">Réservé aux membres de Ta'Torgum Solidarity : suivi des cotisations. Utilisez l'adresse e-mail que vous avez donnée à l'association. Les membres du bureau se connectent ici aussi.</p>
+  <button class="btn blue" data-act="google" style="width:100%;margin:6px 0 4px">Continuer avec Google</button>
+  <p class="note" style="text-align:center;margin:10px 0">ou avec votre e-mail</p>
+  <div class="tools" style="margin:0 0 10px">${seg("in","Se connecter")}${seg("new","Première connexion")}</div>
   <form id="fl" novalidate><div class="f"><label for="lMail">E-mail</label><input id="lMail" type="email" autocomplete="username"></div>
-  <div class="f"><label for="lPwd">Mot de passe</label><input id="lPwd" type="password" autocomplete="current-password"></div>
-  <p class="note" id="lErr" style="color:var(--p)">${userMail && !isAdmin ? `Le compte ${esc(userMail)} n'a pas accès à l'espace bureau.` : ""}</p>
-  <div class="acts"><button class="btn" type="submit">Se connecter</button><button class="btn sec" type="button" data-act="reset">Mot de passe oublié</button></div></form>
+  <div class="f"><label for="lPwd">${loginMode==="new"?"Choisissez un mot de passe (6 caractères minimum)":"Mot de passe"}</label><input id="lPwd" type="password" autocomplete="${loginMode==="new"?"new-password":"current-password"}"></div>
+  ${loginMode==="new"?`<div class="f"><label for="lPwd2">Confirmez le mot de passe</label><input id="lPwd2" type="password" autocomplete="new-password"></div>`:""}
+  <p class="note" id="lErr" style="color:var(--p)"></p>
+  <div class="acts"><button class="btn" type="submit">${loginMode==="new"?"Créer mon accès":"Se connecter"}</button>${loginMode==="in"?`<button class="btn sec" type="button" data-act="reset">Mot de passe oublié</button>`:""}</div></form>
   ${DEMO?`<p class="note">Démonstration : n'importe quel e-mail et mot de passe ouvrent l'espace bureau.</p>`:""}</section>`;
 }
 function vMembres(){
@@ -566,6 +587,7 @@ document.addEventListener("click", async e => {
   if(b.dataset.fm){ fM = b.dataset.fm; render(); return; }
   if(b.dataset.fc){ fC = b.dataset.fc; render(); return; }
   if(b.dataset.one){ const m1 = membres.find(x=>x.id===b.dataset.one); if(!m1) return; const p = mailParts([m1]); if(b.dataset.via==="gmail") window.open(p.gmail,"_blank","noopener"); else location.href = p.mailto; return; }
+  if(b.dataset.lm){ loginMode = b.dataset.lm; render(); return; }
   if(b.dataset.mm){ mail.mode = b.dataset.mm; render(); return; }
   if(b.dataset.mt){ mail.drafts[mail.type] = {sujet:mail.sujet, corps:mail.corps}; mail.type = b.dataset.mt; const d = mail.drafts[mail.type] || modele(mail.type);
     mail.sujet = d.sujet; mail.corps = d.corps; mail.mode = mail.type==="relance" ? "retard" : "liste"; render(); return; }
@@ -602,6 +624,9 @@ document.addEventListener("click", async e => {
   else if(a==="mailto"||a==="gmail"){ const dest = destinataires(); if(!dest.length) return; const p = mailParts(dest);
     if(a==="gmail") window.open(p.gmail,"_blank","noopener"); else location.href = p.mailto; }
   else if(a==="export") exportXlsx();
+  else if(a==="google"){ try{ await api.google(); }catch(er){ if(!/popup-closed|cancelled-popup/.test(er?.code)) toast(/operation-not-allowed/.test(er?.code) ? "Connexion Google pas encore activée." : /popup-blocked/.test(er?.code) ? "Autorisez les fenêtres pop-up pour ce site, puis réessayez." : "Connexion Google impossible pour le moment.", 4500); } }
+  else if(a==="resend"){ try{ await api.resend(); $("lErr").textContent = "E-mail renvoyé. Vérifiez aussi les courriers indésirables."; }catch(_){ $("lErr").textContent = "Trop de demandes : réessayez dans quelques minutes."; } }
+  else if(a==="recheck"){ await api.recheck(); if(!verified && $("lErr")) $("lErr").textContent = "L'adresse n'est pas encore confirmée. Cliquez sur le lien reçu par e-mail, puis réessayez."; }
   else if(a==="logout"){ await api.logout(); location.hash = "accueil"; toast("Déconnecté"); }
   else if(a==="reset"){ const em = $("lMail").value.trim(); if(!okMail(em)){ $("lErr").textContent = "Saisissez d'abord votre e-mail."; return; } await api.reset(em); $("lErr").textContent = "Si ce compte existe, un e-mail de réinitialisation vient d'être envoyé."; }
   }catch(er){ toast(errMsg(er), 4000); b.disabled = false; }
@@ -615,11 +640,12 @@ document.addEventListener("submit", async e => {
     const btn = f.querySelector("[type=submit]"); btn.disabled = true; btn.textContent = "Vérification…";
     const stop = t => { $("iErr").textContent = t; btn.disabled = false; btn.textContent = "Envoyer ma demande"; };
     try{
-      if(membres.some(m=>sameName(m,d))) return stop("Une personne portant ce nom est déjà membre de l'association. Si c'est vous, inutile de vous réinscrire. Sinon, écrivez au bureau.");
-      const keys = await keysOf(d);
-      for(const k of keys){ if(await api.hasKey(k)) return stop(k===keys[0] && okMail(d.email) ? "Cette adresse e-mail est déjà enregistrée : vous êtes déjà membre." : "Ce numéro de téléphone est déjà enregistré : vous êtes déjà membre."); }
+      const ek = await sha("e:"+d.email.trim().toLowerCase()), tn = intl(d).replace(/\D/g,""), tk = tn.length>=8 ? await sha("t:"+tn) : null;
+      if(await api.hasKey(ek)) return stop("Cette adresse e-mail est déjà enregistrée : vous êtes déjà membre. Connectez-vous dans « Espace membre ».");
+      if(tk && await api.hasKey(tk)) return stop("Ce numéro de téléphone est déjà enregistré : vous êtes déjà membre.");
+      for(const k of await nameKeys(d)){ if(await api.hasKey(k)) return stop("Une personne portant ce nom est déjà membre de l'association. Si c'est vous, inutile de vous réinscrire. Sinon, écrivez au bureau."); }
       btn.textContent = "Envoi…";
-      await api.addInscr(d, keys[0]); sent = true; render();
+      await api.addInscr(d, ek); sent = true; render();
     }catch(er){ stop(/permission|insufficient/i.test(String(er?.code||er?.message)) ? "Une demande avec cette adresse e-mail est déjà en attente de validation par le bureau." : "Envoi impossible. Vérifiez votre connexion et réessayez."); }
   }
   if(f.id==="fa"){ e.preventDefault();
@@ -633,6 +659,14 @@ document.addEventListener("submit", async e => {
       const id = await api.saveActu(f.dataset.id || null, d, actImgs); delete photos[id]; closeSheet(); toast("Publié"); if(location.hash!=="#actus") location.hash = "actus"; else render(); }
     catch(er){ $("aErr").textContent = /size|large|exceed/i.test(String(er?.message)) ? "La photo est trop lourde. Essayez-en une autre." : errMsg(er); btn.disabled = false; btn.textContent = "Publier"; }
   }
+  if(f.id==="fl" && loginMode==="new"){ e.preventDefault(); const em = $("lMail").value.trim().toLowerCase(), pw = $("lPwd").value;
+    if(!okMail(em)) { $("lErr").textContent = "Saisissez une adresse e-mail valide."; return; }
+    if(pw.length < 6) { $("lErr").textContent = "Le mot de passe doit faire au moins 6 caractères."; return; }
+    if(pw !== $("lPwd2").value) { $("lErr").textContent = "Les deux mots de passe ne sont pas identiques."; return; }
+    try{ if(!DEMO && !(await api.hasKey(await sha("e:"+em)))){ $("lErr").textContent = "Cette adresse n'est pas celle enregistrée par l'association. Utilisez votre adresse de membre, ou faites une demande d'inscription."; return; }
+      await api.signup(em,pw); }
+    catch(er){ $("lErr").textContent = /email-already-in-use/.test(er?.code) ? "Un accès existe déjà pour cette adresse : choisissez « Se connecter » (ou « Mot de passe oublié »)." : /weak-password/.test(er?.code) ? "Mot de passe trop simple : 6 caractères minimum." : "Création impossible pour le moment. Réessayez."; }
+    return; }
   if(f.id==="fl"){ e.preventDefault(); const em = $("lMail").value.trim(), pw = $("lPwd").value;
     if(!em||!pw){ $("lErr").textContent = "Saisissez votre e-mail et votre mot de passe."; return; }
     try{ await api.login(em,pw); }catch(er){ $("lErr").textContent = /too-many/.test(er?.code) ? "Trop d'essais. Patientez quelques minutes." : "E-mail ou mot de passe incorrect."; }
@@ -670,18 +704,20 @@ function demoApi(){
   let n = 0; const id = () => "d" + (++n) + Date.now().toString(36);
   const up = () => { merge(); renderSoft(); };
   return {
-    start(){ loaded = true; up(); },
+    start(){ loaded = true; authKnown = true; up(); },
     saveMember: async (i,pub,priv) => { const k = i || id(); const r = raw.find(x=>x.id===k); if(r) Object.assign(r,pub); else raw.push({...pub,id:k}); contacts[k] = {...priv}; up(); return k; },
     delMember: async i => { raw = raw.filter(x=>x.id!==i); delete contacts[i]; up(); },
     savePay: async (i,y,arr,ret) => { const r = raw.find(x=>x.id===i); r.pay = {...(r.pay||{}),[y]:arr}; r.retard = {...(r.retard||{}),[y]:ret||[]}; up(); },
     saveCfg: async c => { cfgFrom(c); up(); }, saveTpl: async t => { tpl = t; },
     setListe: async (i,v) => { contacts[i] = {...(contacts[i]||{}),liste:v}; up(); },
     addInscr: async (d,k) => { if(inscr.some(x=>x.id===k)) throw {code:"permission-denied"}; inscr.push({...d,id:k||id()}); },
-    hasKey: async k => { for(const c of Object.values(contacts)){ if((await keysOf({...c,pays:raw.find(r=>contacts[r.id]===c)?.pays})).includes(k)) return true; } return false; },
+    hasKey: async k => { for(const r of raw){ if((await keysOf({...r,...(contacts[r.id]||{})})).includes(k)) return true; } return false; },
     saveActu: async (i,d,imgs) => { const k = i || id(); if(i){ Object.assign(actus.find(x=>x.id===i), d); } else actus.push({...d,id:k}); demoPh[k] = imgs.map((x,j)=>({id:x.id||id(),i:j,data:x.data})); up(); return k; },
     delActu: async i => { actus = actus.filter(x=>x.id!==i); delete demoPh[i]; up(); },
     getPhotos: async i => (demoPh[i]||[]).map(x=>({...x})), delInscr: async i => { inscr = inscr.filter(x=>x.id!==i); up(); },
-    login: async em => { isAdmin = true; userMail = em; location.hash = "accueil"; route(); }, logout: async () => { isAdmin = false; userMail = ""; route(); }, reset: async () => {}
+    login: async em => { isAdmin = true; isMembre = true; userMail = em; location.hash = "accueil"; route(); },
+    google: async () => { isAdmin = true; isMembre = true; userMail = "demo@gmail.com"; location.hash = "accueil"; route(); },
+    signup: async em => { isAdmin = true; isMembre = true; userMail = em; location.hash = "accueil"; route(); }, resend: async () => {}, recheck: async () => {}, logout: async () => { isAdmin = false; isMembre = false; userMail = ""; route(); }, reset: async () => {}
   };
 }
 /* ---------- données : Firebase ---------- */
@@ -689,35 +725,46 @@ async function firebaseApi(){
   const base = "https://www.gstatic.com/firebasejs/10.12.2/";
   const [A,F,U] = await Promise.all([import(base+"firebase-app.js"), import(base+"firebase-firestore.js"), import(base+"firebase-auth.js")]);
   const app = A.initializeApp(CONF.firebase), fs = F.getFirestore(app), auth = U.getAuth(app);
-  let adminUnsubs = [], gotM = false, gotC = false;
-  const done = () => { if(gotM && gotC){ loaded = true; slow = false; } merge(); renderSoft(); };
+  let adminUnsubs = [], gotM = false, gotC = false, membresUnsub = null, timer = null;
+  const done = () => { if(gotM && gotC && authKnown){ loaded = true; slow = false; clearTimeout(timer); } merge(); renderSoft(); };
+  const subMembres = () => { if(membresUnsub) return; gotM = false;
+    membresUnsub = F.onSnapshot(F.collection(fs,"membres"), {includeMetadataChanges:true}, s => { if(s.metadata.fromCache && s.empty) return; raw = s.docs.map(d=>({...d.data(),id:d.id})); gotM = true; done(); }, () => { raw = []; gotM = true; membresUnsub = null; done(); }); };
+  const stopMembres = () => { if(membresUnsub){ membresUnsub(); membresUnsub = null; } raw = []; gotM = true; };
+  const acc = e => F.doc(fs,"acces",e.trim().toLowerCase());
   const stopAdmin = () => { adminUnsubs.forEach(u=>u()); adminUnsubs = []; contacts = {}; inscr = []; };
   const startAdmin = () => {
     let synced = false;
     adminUnsubs.push(F.onSnapshot(F.collection(fs,"contacts"), async s => { contacts = Object.fromEntries(s.docs.map(d=>[d.id,d.data()])); merge(); renderSoft();
-      if(!synced && !s.metadata.fromCache && raw.length){ synced = true; try{ const flag = await F.getDoc(F.doc(fs,"settings","cles")); if(!flag.exists()){ const b = F.writeBatch(fs);
-        for(const r of raw){ for(const k of await keysOf({...(contacts[r.id]||{}), pays:r.pays})) b.set(F.doc(fs,"cles",k),{m:r.id}); } b.set(F.doc(fs,"settings","cles"),{v:1}); await b.commit(); } }catch(_){} } }, ()=>{}));
+      if(!synced && !s.metadata.fromCache && raw.length){ synced = true; try{ const flag = await F.getDoc(F.doc(fs,"settings","cles")); if(!flag.exists() || (flag.data().v||0) < 2){ const b = F.writeBatch(fs);
+        for(const r of raw){ const c = {...r, ...(contacts[r.id]||{})}; for(const k of await keysOf(c)) b.set(F.doc(fs,"cles",k),{m:r.id}); if(okMail(c.email)) b.set(acc(c.email),{m:r.id}); } b.set(F.doc(fs,"settings","cles"),{v:2}); await b.commit(); } }catch(_){} } }, ()=>{}));
     adminUnsubs.push(F.onSnapshot(F.query(F.collection(fs,"inscriptions"), F.orderBy("date","desc")), s => { inscr = s.docs.map(d=>({...d.data(),id:d.id})); renderSoft(); }, ()=>{}));
   };
+  async function applyUser(u){
+    stopAdmin(); isAdmin = false; isMembre = false; myId = ""; userMail = u?.email || ""; verified = !!u?.emailVerified;
+    if(u && u.email){ try{ isAdmin = (await F.getDoc(F.doc(fs,"admins",u.email.toLowerCase()))).exists(); }catch(_){ isAdmin = false; }
+      if(verified){ try{ const a = await F.getDoc(acc(u.email)); if(a.exists()){ isMembre = true; myId = a.data().m || ""; } }catch(_){} }
+      if(isAdmin) isMembre = true; }
+    authKnown = true;
+    if(isMembre) subMembres(); else stopMembres();
+    if(isAdmin) startAdmin();
+    if(isAdmin && location.hash==="#bureau") location.hash = "accueil";
+    merge(); done(); route();
+  }
   return {
     start(){
-      const timer = setTimeout(()=>{ if(!loaded){ slow = true; render(); } }, 10000);
+      timer = setTimeout(()=>{ if(!loaded){ slow = true; render(); } }, 10000);
       F.onSnapshot(F.doc(fs,"settings","main"), {includeMetadataChanges:true}, s => { if(s.metadata.fromCache && !s.exists()) return; cfgFrom(s.exists()?s.data():null); gotC = true; done(); }, () => { gotC = true; done(); });
+      U.onAuthStateChanged(auth, applyUser);
       F.onSnapshot(F.collection(fs,"actus"), s => { actus = s.docs.map(d=>({...d.data(),id:d.id})); if(loaded) renderSoft(); }, ()=>{});
       F.onSnapshot(F.doc(fs,"settings","mail"), s => { if(s.exists()) tpl = {...TPL,...s.data()}; }, ()=>{});
-      F.onSnapshot(F.collection(fs,"membres"), {includeMetadataChanges:true}, s => { if(s.metadata.fromCache && s.empty) return; raw = s.docs.map(d=>({...d.data(),id:d.id})); gotM = true; if(gotC) clearTimeout(timer); done(); }, () => { gotM = true; done(); });
-      U.onAuthStateChanged(auth, async u => {
-        stopAdmin(); isAdmin = false; userMail = u?.email || "";
-        if(u){ try{ isAdmin = (await F.getDoc(F.doc(fs,"admins",u.email.toLowerCase()))).exists(); }catch(_){ isAdmin = false; } }
-        if(isAdmin){ startAdmin(); if(location.hash==="#bureau") location.hash = "accueil"; }
-        merge(); route();
-      });
     },
     saveMember: async (id,pub,priv) => { const ref = id ? F.doc(fs,"membres",id) : F.doc(F.collection(fs,"membres")); const b = F.writeBatch(fs);
-      const old = id ? await keysOf({...(contacts[id]||{}), pays:(raw.find(r=>r.id===id)||{}).pays}) : [], neu = await keysOf({...priv, pays:pub.pays});
+      const oc = id ? {...(raw.find(r=>r.id===id)||{}), ...(contacts[id]||{})} : {}, old = id ? await keysOf(oc) : [], neu = await keysOf({...pub, ...priv});
       old.filter(k=>!neu.includes(k)).forEach(k=>b.delete(F.doc(fs,"cles",k))); neu.forEach(k=>b.set(F.doc(fs,"cles",k),{m:ref.id}));
+      const oe = (oc.email||"").trim().toLowerCase(), ne = (priv.email||"").trim().toLowerCase();
+      if(okMail(oe) && oe!==ne) b.delete(acc(oe)); if(okMail(ne)) b.set(acc(ne),{m:ref.id});
       b.set(ref,pub); b.set(F.doc(fs,"contacts",ref.id),priv); await b.commit(); return ref.id; },
-    delMember: async id => { const b = F.writeBatch(fs); (await keysOf({...(contacts[id]||{}), pays:(raw.find(r=>r.id===id)||{}).pays})).forEach(k=>b.delete(F.doc(fs,"cles",k)));
+    delMember: async id => { const b = F.writeBatch(fs); const oc = {...(raw.find(r=>r.id===id)||{}), ...(contacts[id]||{})}; (await keysOf(oc)).forEach(k=>b.delete(F.doc(fs,"cles",k))); if(okMail(oc.email)) b.delete(acc(oc.email));
       b.delete(F.doc(fs,"contacts",id)); b.delete(F.doc(fs,"membres",id)); await b.commit(); },
     hasKey: async k => (await F.getDoc(F.doc(fs,"cles",k))).exists(),
     savePay: (id,y,arr,ret) => F.updateDoc(F.doc(fs,"membres",id), {["pay."+y]:arr, ["retard."+y]:ret||[]}),
@@ -734,6 +781,10 @@ async function firebaseApi(){
     addInscr: (d,k) => k ? F.setDoc(F.doc(fs,"inscriptions",k), {...d, date:F.serverTimestamp()}) : F.addDoc(F.collection(fs,"inscriptions"), {...d, date:F.serverTimestamp()}),
     delInscr: id => F.deleteDoc(F.doc(fs,"inscriptions",id)),
     login: (e,p) => U.signInWithEmailAndPassword(auth,e,p),
+    google: () => U.signInWithPopup(auth, new U.GoogleAuthProvider()),
+    signup: async (e,p) => { const cr = await U.createUserWithEmailAndPassword(auth,e,p); try{ await U.sendEmailVerification(cr.user, {url: SITE_URL + "#bureau"}); }catch(_){ await U.sendEmailVerification(cr.user); } },
+    resend: () => U.sendEmailVerification(auth.currentUser, {url: SITE_URL + "#bureau"}),
+    recheck: async () => { if(!auth.currentUser) return; await auth.currentUser.reload(); await auth.currentUser.getIdToken(true); await applyUser(auth.currentUser); },
     logout: () => U.signOut(auth),
     reset: e => U.sendPasswordResetEmail(auth,e)
   };
