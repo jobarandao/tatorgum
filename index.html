@@ -742,7 +742,7 @@ async function firebaseApi(){
   };
   async function applyUser(u){
     stopAdmin(); isAdmin = false; isMembre = false; myId = ""; userMail = u?.email || ""; verified = !!u?.emailVerified;
-    if(u && u.email){ try{ isAdmin = (await F.getDoc(F.doc(fs,"admins",u.email.toLowerCase()))).exists(); }catch(_){ isAdmin = false; }
+    if(u && u.email){ if(verified){ try{ isAdmin = (await F.getDoc(F.doc(fs,"admins",u.email.toLowerCase()))).exists(); }catch(_){ isAdmin = false; } }
       if(verified){ try{ const a = await F.getDoc(acc(u.email)); if(a.exists()){ isMembre = true; myId = a.data().m || ""; } }catch(_){} }
       if(isAdmin) isMembre = true; }
     authKnown = true;
