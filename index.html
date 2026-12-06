@@ -728,15 +728,16 @@ async function firebaseApi(){
   let adminUnsubs = [], gotM = false, gotC = false, membresUnsub = null, timer = null;
   const done = () => { if(gotM && gotC && authKnown){ loaded = true; slow = false; clearTimeout(timer); } merge(); renderSoft(); };
   const subMembres = () => { if(membresUnsub) return; gotM = false;
-    membresUnsub = F.onSnapshot(F.collection(fs,"membres"), {includeMetadataChanges:true}, s => { if(s.metadata.fromCache && s.empty) return; raw = s.docs.map(d=>({...d.data(),id:d.id})); gotM = true; done(); }, () => { raw = []; gotM = true; membresUnsub = null; done(); }); };
+    membresUnsub = F.onSnapshot(F.collection(fs,"membres"), {includeMetadataChanges:true}, s => { if(s.metadata.fromCache && s.empty) return; raw = s.docs.map(d=>({...d.data(),id:d.id})); gotM = true; done(); trySync(); }, () => { raw = []; gotM = true; membresUnsub = null; done(); }); };
   const stopMembres = () => { if(membresUnsub){ membresUnsub(); membresUnsub = null; } raw = []; gotM = true; };
   const acc = e => F.doc(fs,"acces",e.trim().toLowerCase());
-  const stopAdmin = () => { adminUnsubs.forEach(u=>u()); adminUnsubs = []; contacts = {}; inscr = []; };
+  const stopAdmin = () => { adminUnsubs.forEach(u=>u()); adminUnsubs = []; gotCt = false; contacts = {}; inscr = []; };
+  let synced = false, gotCt = false;
+  const trySync = async () => { if(synced || !isAdmin || !gotCt || !raw.length) return; synced = true;
+    try{ const flag = await F.getDoc(F.doc(fs,"settings","cles")); if(!flag.exists() || (flag.data().v||0) < 2){ const b = F.writeBatch(fs);
+      for(const r of raw){ const c = {...r, ...(contacts[r.id]||{})}; for(const k of await keysOf(c)) b.set(F.doc(fs,"cles",k),{m:r.id}); if(okMail(c.email)) b.set(acc(c.email),{m:r.id}); } b.set(F.doc(fs,"settings","cles"),{v:2}); await b.commit(); } }catch(e){ synced = false; console.warn("sync", e && e.code); } };
   const startAdmin = () => {
-    let synced = false;
-    adminUnsubs.push(F.onSnapshot(F.collection(fs,"contacts"), async s => { contacts = Object.fromEntries(s.docs.map(d=>[d.id,d.data()])); merge(); renderSoft();
-      if(!synced && !s.metadata.fromCache && raw.length){ synced = true; try{ const flag = await F.getDoc(F.doc(fs,"settings","cles")); if(!flag.exists() || (flag.data().v||0) < 2){ const b = F.writeBatch(fs);
-        for(const r of raw){ const c = {...r, ...(contacts[r.id]||{})}; for(const k of await keysOf(c)) b.set(F.doc(fs,"cles",k),{m:r.id}); if(okMail(c.email)) b.set(acc(c.email),{m:r.id}); } b.set(F.doc(fs,"settings","cles"),{v:2}); await b.commit(); } }catch(_){} } }, ()=>{}));
+    adminUnsubs.push(F.onSnapshot(F.collection(fs,"contacts"), {includeMetadataChanges:true}, s => { if(s.metadata.fromCache) return; contacts = Object.fromEntries(s.docs.map(d=>[d.id,d.data()])); merge(); renderSoft(); gotCt = true; trySync(); }, ()=>{}));
     adminUnsubs.push(F.onSnapshot(F.query(F.collection(fs,"inscriptions"), F.orderBy("date","desc")), s => { inscr = s.docs.map(d=>({...d.data(),id:d.id})); renderSoft(); }, ()=>{}));
   };
   async function applyUser(u){
