@@ -149,7 +149,7 @@ a.btn{text-decoration:none}
 {
 const CONF = window.TT_CONFIG || {};
 const DEMO = !CONF.firebase || !CONF.firebase.apiKey || /COLLEZ/.test(CONF.firebase.apiKey);
-const SITE_URL = location.href.split("#")[0];
+const SITE_URL = location.origin + location.pathname;
 const EUR_XOF = 655.957;
 const MOIS = ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
 const MOIS_C = ["Janv.","Févr.","Mars","Avr.","Mai","Juin","Juil.","Août","Sept.","Oct.","Nov.","Déc."];
@@ -171,7 +171,12 @@ const sameName = (a,b) => { const n1 = norm(a.nom), n2 = norm(b.nom); if(!n1 || 
 let api = null, isAdmin = false, userMail = "", loaded = false, slow = false, pendingR = false;
 let cfg = structuredClone(DEF), tpl = {...TPL}, raw = [], contacts = {}, membres = [], inscr = [], actus = [], photos = {};
 let impText = "", view = "accueil", year = new Date().getFullYear(), fM = "tous", fC = "tous", q = "", sent = false;
-const mail = {mode:"liste", sel:new Set(), sujet:null, corps:null};
+const MODELES = {
+  relance:{nom:"Relance cotisations", sujet:"Ta'Torgum Solidarity – rappel de cotisation", corps:"Bonjour {prenom},\n\nSauf erreur de notre part, votre cotisation n'est pas encore à jour : il reste {reste} à régler ({mois}).\n\nVous pouvez consulter le détail de vos versements ici : {lien}#cotisations\n\nSi vous avez déjà payé, merci de ne pas tenir compte de ce message et de nous le signaler.\n\nMerci pour votre soutien. Ensemble, solidaires !\nLe bureau de Ta'Torgum Solidarity"},
+  actus:{nom:"Actualités", sujet:"Ta'Torgum Solidarity – les dernières nouvelles", corps:"Bonjour {prenom},\n\nVoici les dernières nouvelles de l'association :\n\n{actu}\n\nToutes nos actualités et activités : {lien}#actus\n\nEnsemble, solidaires !\nLe bureau de Ta'Torgum Solidarity"},
+  libre:{nom:"Message libre", sujet:"Ta'Torgum Solidarity", corps:"Bonjour {prenom},\n\n\n\nEnsemble, solidaires !\nLe bureau de Ta'Torgum Solidarity"}
+};
+const mail = {type:"relance", mode:"retard", sel:new Set(), sujet:null, corps:null, actu:"", drafts:{}};
 
 /* ---------- calculs ---------- */
 const devise = m => DEV[m.pays] || "€";
@@ -347,18 +352,45 @@ function vMembres(){
   <div class="tools">${chip("tous","Tous ("+membres.length+")")}${chip("etu","Étudiants")}${chip("non","Non étudiants")}${chip("inactifs","Inactifs")}</div>
   <div class="list">${L.length ? L.map(m=>{const c=calc(m);return `<button class="row" data-act="editM" data-id="${m.id}"><span class="who"><b>${esc(fullName(m))}</b><small>${esc(m.pays||"Pays non renseigné")}${intl(m)?" · "+esc(intl(m)):""}</small></span><span class="amt"><span class="tag ${m.categorie==="Non étudiant"?"t-non":"t-etu"}">${esc(m.categorie||"?")}</span><small>${m.statut==="Inactif"?"Inactif":money(c.t,c.cur)+" / mois"}</small></span></button>`}).join("") : `<div class="card empty">Aucun membre ne correspond.</div>`}</div>`;
 }
+const modele = k => ({...MODELES[k], ...((tpl.modeles||{})[k]||{})});
+const enRetard = () => membres.filter(m=>okMail(m.email)).map(m=>({m,c:calc(m)})).filter(x=>x.c.actif && x.c.reste>0);
+const moisImpayes = c => c.st.map((s,i)=>s==="late"||s==="part"?MOIS_L[i]:"").filter(Boolean).join(", ");
+function actuTexte(){
+  const a = actus.find(x=>x.id===mail.actu) || upcoming()[0] || fil()[0]; if(!a) return "(aucune publication pour le moment)";
+  const quand = a.type==="activite" && a.quand ? fmtQuand(a.quand) + (a.lieu ? " – " + a.lieu : "") : "";
+  const t = a.texte || ""; return [a.titre.toUpperCase(), quand, t.length>600 ? t.slice(0,600)+"…" : t].filter(Boolean).join("\n");
+}
+function remplir(txt, m, solo){
+  const c = m ? calc(m) : null;
+  return txt.replaceAll("{lien}", SITE_URL).replaceAll("{prenom}", solo && m ? (m.prenom||"") : "à tous")
+    .replaceAll("{reste}", solo && c ? money(Math.max(0,c.reste),c.cur) : "le montant indiqué sur le site")
+    .replaceAll("{mois}", solo && c ? (moisImpayes(c) || "voir le détail sur le site") : "voir le détail sur le site")
+    .replaceAll("{actu}", actuTexte());
+}
+function destinataires(){
+  const L = membres.filter(m=>okMail(m.email));
+  return mail.mode==="retard" ? enRetard().map(x=>x.m) : mail.mode==="liste" ? L.filter(m=>m.liste!==false) : L.filter(m=>mail.sel.has(m.id));
+}
 function vEmails(){
-  const L = membres.filter(m=>okMail(m.email)), inL = L.filter(m=>m.liste!==false), sans = membres.length - L.length;
-  if(mail.sujet===null){ mail.sujet = tpl.sujet; mail.corps = tpl.corps; }
-  const dest = mail.mode==="liste" ? inL : L.filter(m=>mail.sel.has(m.id));
+  const L = membres.filter(m=>okMail(m.email)), inL = L.filter(m=>m.liste!==false), sans = membres.length - L.length, R = enRetard();
+  if(mail.sujet===null){ const md = modele(mail.type); mail.sujet = md.sujet; mail.corps = md.corps; }
+  const dest = destinataires();
   const seg = (k,l) => `<button class="chip" aria-pressed="${mail.mode===k}" data-mm="${k}">${l}</button>`;
+  const typ = k => `<button class="chip" aria-pressed="${mail.type===k}" data-mt="${k}">${MODELES[k].nom}</button>`;
+  const lst = [...upcoming(), ...fil()];
   return `<section class="card"><h2>Écrire un e-mail</h2>
-   <div class="f"><label>Destinataires</label><div class="tools" style="margin:0">${seg("liste","Toute la liste ("+inL.length+")")}${seg("choix","Choisir")}</div></div>
+   <div class="f"><label>Type de message</label><div class="tools" style="margin:0">${typ("relance")}${typ("actus")}${typ("libre")}</div></div>
+   ${mail.type==="actus" ? `<div class="f"><label for="mActu">Publication à annoncer</label><select id="mActu">${lst.length ? lst.map(a=>`<option value="${a.id}" ${a.id===mail.actu?"selected":""}>${esc(a.titre)}</option>`).join("") : `<option value="">Aucune publication</option>`}</select><small class="note">Elle remplace {actu} dans le message.</small></div>` : ""}
+   <div class="f"><label>Destinataires</label><div class="tools" style="margin:0">${seg("retard","En retard ("+R.length+")")}${seg("liste","Toute la liste ("+inL.length+")")}${seg("choix","Choisir")}</div></div>
    ${mail.mode==="choix"?`<div class="list" style="gap:0;margin-bottom:10px">${L.map(m=>`<label class="ck"><input type="checkbox" data-sel="${m.id}" ${mail.sel.has(m.id)?"checked":""}> ${esc(fullName(m))} <span class="note">${esc(m.email)}</span></label>`).join("")}</div>`:""}
    <div class="f"><label for="mSuj">Objet</label><input id="mSuj" value="${esc(mail.sujet)}"></div>
-   <div class="f"><label for="mCorps">Message</label><textarea id="mCorps" rows="9">${esc(mail.corps)}</textarea>
-   <small class="note">{lien} est remplacé par le lien du site. {prenom} : le prénom si vous écrivez à une seule personne, sinon « à tous ». Les adresses sont mises en copie cachée (Cci).</small></div>
-   <div class="acts"><button class="btn" data-act="mailto" ${dest.length?"":"disabled"}>Ouvrir ma messagerie (${dest.length})</button><button class="btn blue" data-act="gmail" ${dest.length?"":"disabled"}>Ouvrir dans Gmail</button><button class="btn sec" data-act="saveTpl">Enregistrer comme modèle</button></div></section>
+   <div class="f"><label for="mCorps">Message</label><textarea id="mCorps" rows="11">${esc(mail.corps)}</textarea>
+   <small class="note">Mots remplacés automatiquement : {prenom}, {reste} (montant dû), {mois} (mois impayés), {actu} (publication choisie), {lien} (lien du site). Envoyé à plusieurs personnes, le message part en copie cachée : {prenom} devient « à tous » et le montant n'est pas personnalisé.</small></div>
+   <div class="acts"><button class="btn" data-act="mailto" ${dest.length?"":"disabled"}>Ouvrir ma messagerie (${dest.length})</button><button class="btn blue" data-act="gmail" ${dest.length?"":"disabled"}>Ouvrir dans Gmail</button></div>
+   <div class="acts"><button class="btn sec" data-act="saveTpl">Enregistrer ce modèle</button><button class="btn sec" data-act="resetTpl">Revenir au modèle</button></div>
+   ${dest.length ? `<h3 style="margin:18px 0 6px;font-size:17px">Ou un e-mail personnalisé par personne</h3><p class="note">Chacun reçoit son prénom${mail.type==="relance"?", son montant et ses mois dus":""}.</p>
+   <div class="list" style="gap:6px">${dest.map(m=>{ const c = calc(m); return `<div class="row" style="flex-wrap:wrap"><span class="who"><b>${esc(fullName(m))}</b><small>${esc(m.email)}${c.actif&&c.reste>0?` · reste ${money(c.reste,c.cur)}`:""}</small></span><span class="acts" style="margin:0;gap:6px"><button class="chip" data-one="${m.id}" data-via="mailto">Messagerie</button><button class="chip" data-one="${m.id}" data-via="gmail">Gmail</button></span></div>`; }).join("")}</div>` : `<p class="note">${mail.mode==="retard" ? "Aucun membre en retard avec un e-mail : tout le monde est à jour." : "Aucun destinataire."}</p>`}
+  </section>
   <section class="card"><h2>Liste de diffusion</h2>
    <p class="note">${inL.length} inscrit${inL.length>1?"s":""}. Chaque nouveau membre avec un e-mail y est ajouté automatiquement.${sans?` ${sans} membre${sans>1?"s":""} sans e-mail valide.`:""}</p>
    <div class="list" style="gap:0">${L.map(m=>`<label class="ck"><input type="checkbox" data-liste="${m.id}" ${m.liste!==false?"checked":""}> <span style="flex:1">${esc(fullName(m))}<br><span class="note">${esc(m.email)}</span></span></label>`).join("")}</div></section>`;
@@ -472,7 +504,7 @@ function sheetWelcome(m){
    <div class="acts"><a class="btn" href="${one.mailto}" style="display:grid;place-items:center">Ouvrir ma messagerie</a><a class="btn blue" href="${one.gmail}" target="_blank" rel="noopener" style="display:grid;place-items:center">Ouvrir dans Gmail</a><button class="btn sec" data-act="close">Plus tard</button></div>`);
 }
 function mailParts(list, sujet, corps){
-  const solo = list.length===1, s = sujet ?? mail.sujet ?? tpl.sujet, c = (corps ?? mail.corps ?? tpl.corps).replaceAll("{lien}", SITE_URL).replaceAll("{prenom}", solo ? (list[0].prenom||"") : "à tous");
+  const solo = list.length===1, s = remplir(sujet ?? mail.sujet ?? tpl.sujet, list[0], solo), c = remplir(corps ?? mail.corps ?? tpl.corps, list[0], solo);
   const addr = list.map(m=>m.email.trim().replace(/[?&#%]/g,encodeURIComponent)), e = encodeURIComponent;
   return { mailto: solo ? `mailto:${addr[0]}?subject=${e(s)}&body=${e(c)}` : `mailto:?bcc=${addr.join(",")}&subject=${e(s)}&body=${e(c)}`,
            gmail: `https://mail.google.com/mail/?view=cm&fs=1&${solo?"to":"bcc"}=${addr.join(",")}&su=${e(s)}&body=${e(c)}` };
@@ -533,7 +565,10 @@ document.addEventListener("click", async e => {
   const b = e.target.closest("button"); if(!b || b.closest("#nav")) return;
   if(b.dataset.fm){ fM = b.dataset.fm; render(); return; }
   if(b.dataset.fc){ fC = b.dataset.fc; render(); return; }
+  if(b.dataset.one){ const m1 = membres.find(x=>x.id===b.dataset.one); if(!m1) return; const p = mailParts([m1]); if(b.dataset.via==="gmail") window.open(p.gmail,"_blank","noopener"); else location.href = p.mailto; return; }
   if(b.dataset.mm){ mail.mode = b.dataset.mm; render(); return; }
+  if(b.dataset.mt){ mail.drafts[mail.type] = {sujet:mail.sujet, corps:mail.corps}; mail.type = b.dataset.mt; const d = mail.drafts[mail.type] || modele(mail.type);
+    mail.sujet = d.sujet; mail.corps = d.corps; mail.mode = mail.type==="relance" ? "retard" : "liste"; render(); return; }
   if(b.closest("[data-seg]") && b.dataset.v){ b.parentElement.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b)); b.closest("form")?.dispatchEvent(new Event("change",{bubbles:true})); return; }
   if(b.dataset.full){ const i = $("pl").querySelector(`[data-i="${b.dataset.full}"]`); i.value = $("sh").dataset.t; i.dispatchEvent(new Event("input",{bubbles:true})); return; }
   if(b.dataset.copy){ const t = $(b.dataset.copy), old = b.textContent; try{ await navigator.clipboard.writeText(t.value); b.textContent = "Copié"; }catch(_){ t.focus(); t.select(); b.textContent = "Sélectionné : copiez-le"; } setTimeout(()=>{ b.textContent = old; },1800); return; }
@@ -562,8 +597,9 @@ document.addEventListener("click", async e => {
   else if(a==="noI"){ if(b.dataset.sure){ await api.delInscr(b.dataset.id); toast("Demande refusée"); } else { b.dataset.sure = 1; b.textContent = "Confirmer le refus"; } }
   else if(a==="saveCfg"){ const n = id => Math.max(0,Number($(id).value)||0);
     await api.saveCfg({tarifs:{etu:{eur:n("te1"),usd:n("tu1"),xof:n("tx1")},non:{eur:n("te2"),usd:n("tu2"),xof:n("tx2")}},tauxUSD:n("tx"), debut:$("deb").value || "", presentation:$("pres").value.trim()}); toast("Réglages enregistrés"); }
-  else if(a==="saveTpl"){ await api.saveTpl({sujet:mail.sujet,corps:mail.corps}); toast("Modèle enregistré"); }
-  else if(a==="mailto"||a==="gmail"){ const L = membres.filter(x=>okMail(x.email)), dest = mail.mode==="liste" ? L.filter(x=>x.liste!==false) : L.filter(x=>mail.sel.has(x.id)); const p = mailParts(dest);
+  else if(a==="saveTpl"){ const t = {...tpl, modeles:{...(tpl.modeles||{}), [mail.type]:{sujet:mail.sujet, corps:mail.corps}}}; await api.saveTpl(t); tpl = t; toast("Modèle « " + MODELES[mail.type].nom + " » enregistré"); }
+  else if(a==="resetTpl"){ const d = modele(mail.type); mail.sujet = d.sujet; mail.corps = d.corps; delete mail.drafts[mail.type]; render(); toast("Modèle rechargé"); }
+  else if(a==="mailto"||a==="gmail"){ const dest = destinataires(); if(!dest.length) return; const p = mailParts(dest);
     if(a==="gmail") window.open(p.gmail,"_blank","noopener"); else location.href = p.mailto; }
   else if(a==="export") exportXlsx();
   else if(a==="logout"){ await api.logout(); location.hash = "accueil"; toast("Déconnecté"); }
@@ -615,6 +651,7 @@ document.addEventListener("change", async e => { const t = e.target;
     for(const f of files){ try{ actImgs.push({data: await compress(f)}); }catch(_){ $("aErr").textContent = "Une image est illisible. Essayez des photos JPEG ou PNG."; } }
     t.value = ""; showImg(); }
   if(t.id==="xlsIn" && t.files[0]) importXlsx(t.files[0]);
+  if(t.id==="mActu"){ mail.actu = t.value; render(); return; }
   if(t.dataset.sel){ t.checked ? mail.sel.add(t.dataset.sel) : mail.sel.delete(t.dataset.sel); render(); }
   if(t.dataset.liste){ try{ await api.setListe(t.dataset.liste, t.checked); toast(t.checked ? "Ajouté à la liste" : "Retiré de la liste"); }catch(er){ t.checked = !t.checked; toast(errMsg(er)); } } });
 $("ov").addEventListener("click", e => { if(e.target.id==="ov") closeSheet(); });
